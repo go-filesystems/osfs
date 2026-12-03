@@ -32,15 +32,22 @@ func hostIdentity(fsys *FS, p string) (ino, gen uint64, ok bool) {
 		return 0, 0, false
 	}
 	defer f.Close()
+	return identityOfFd(int(f.Fd()), inodeOf(li))
+}
+
+// identityOfFd reads the identity off an open descriptor. wantIno is the inode
+// the path had when it was looked at: a descriptor on another inode means the
+// path was replaced in between, and answers not-ok.
+func identityOfFd(fd int, wantIno uint64) (ino, gen uint64, ok bool) {
 	var stx unix.Statx_t
-	if err := unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_BTIME|unix.STATX_INO, &stx); err != nil || stx.Mask&unix.STATX_INO == 0 {
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME|unix.STATX_INO, &stx); err != nil || stx.Mask&unix.STATX_INO == 0 {
 		return 0, 0, false
 	}
-	if inodeOf(li) != stx.Ino {
+	if wantIno != stx.Ino {
 		return 0, 0, false // replaced between Lstat and open
 	}
 	var g uint32
-	hasGen := ioctlGetVersion(int(f.Fd()), &g) == nil
+	hasGen := ioctlGetVersion(fd, &g) == nil
 	d, ok := digestIdentity(birthOf(&stx, nil), g, hasGen)
 	return stx.Ino, d, ok
 }

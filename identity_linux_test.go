@@ -25,6 +25,35 @@ func TestFsIocGetVersionValue(t *testing.T) {
 	}
 }
 
+// A descriptor that cannot be asked, or that is not the inode the path had,
+// answers not-ok; so does a file that cannot be opened.
+func TestIdentityOfFdRefusals(t *testing.T) {
+	if _, _, ok := identityOfFd(-1, 0); ok {
+		t.Error("a bad descriptor reported an identity")
+	}
+	f, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, _, ok := identityOfFd(int(f.Fd()), 0); ok {
+		t.Error("a descriptor on another inode reported an identity")
+	}
+}
+
+func TestIdentityUnopenableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens everything")
+	}
+	fsys, dir := identityFixture(t)
+	if err := os.WriteFile(dir+"/locked", []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := fsys.Identity("/locked"); ok {
+		t.Error("an unopenable file reported an identity")
+	}
+}
+
 // A descriptor the ioctl does not apply to answers an error, not a number.
 func TestIoctlGetVersionRefused(t *testing.T) {
 	var g uint32
