@@ -4,63 +4,78 @@
 package osfs
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
-	"hash/fnv"
-	"time"
-
-	filesystem "github.com/go-filesystems/interface"
 )
 
 // Identity reports the durable identity of the object at p, so that a file
 // handle handed out for it survives a restart of whatever serves the tree (an
 // NFS server, for one) and still goes stale when the object is replaced.
 //
-// ino is the host inode number. gen is a 64-bit digest of what tells one
-// object from another that later gets the same inode number: the birth time
-// where the host filesystem keeps one, and the inode generation where it
-// exposes one (Linux FS_IOC_GETVERSION on ext2/3/4, xfs, btrfs and ZFS; st_gen
-// on darwin and the BSDs). The device number is deliberately left out: it is
-// not durable (ZFS datasets and overlay mounts get a fresh one at each mount)
-// and the caller compares the identity only at the path it was taken at.
+// ino is the host inode number. gen is a 64-bit digest of the host's own file
+// handle for the object (Linux name_to_handle_at(2), the handle the kernel's
+// NFS server hands out): the filesystem puts into it the inode number and the
+// inode generation, which is what tells an object from a later one that gets
+// the same inode number. The device number and the mount id are left out:
+// they are not durable (ZFS datasets and overlay mounts get a fresh one at
+// each mount) and the caller compares the identity only at the path it was
+// taken at.
+//
+// The answer is a function of the object and of the filesystem it lives on,
+// not of who asks or when:
+//
+//   - It needs no permission on the object. The handle is read from a
+//     descriptor opened with O_PATH, which asks for search permission on the
+//     directories above and none on the file, so a client's chmod 000 does
+//     not change it (FS_IOC_GETVERSION was dropped because it cannot be asked
+//     of an O_PATH descriptor and fails with EACCES on a file the server
+//     cannot read).
+//   - A filesystem that cannot produce a handle (one with no export
+//     operations: procfs, most FUSE mounts, a filesystem with no inode
+//     generation to give) answers not-ok for every object on it, every time.
+//     The birth time is never used instead: Linux fills it from the coarse
+//     clock (a tick of a few milliseconds), so a file removed and created
+//     again within one tick on a filesystem with no generation would get the
+//     identity of the first.
 //
 // ok is false, and the caller must then refuse to trust a stored identity,
 // when the path is not a regular file or a directory (a symbolic link is
-// never followed), when the host cannot be asked, or when it offers nothing
-// that separates an object from its successor: no generation, and no birth
-// time with sub-millisecond resolution (a coarser granule, 10 ms on FAT, 1 s
-// on HFS+, lets a freed inode number come back inside one tick). Answering
-// not-ok costs only a stale handle after a restart; it can never make a
-// handle name another object.
+// never followed), or when the host cannot be asked. The one answer that is
+// not fixed by the object is the one a lack of resources gives (no free
+// descriptor, no memory): the caller then holds a stale handle where it would
+// otherwise have a live one, never a handle that names another object.
+// Answering not-ok costs only a stale handle after a restart.
 //
 // The identity does not change while the object lives: it is the same across
-// writes, truncation, renames, and chmod/chown.
+// writes, truncation, renames, and chmod/chown, and it is the same from a new
+// FS opened on the same directory. It does change when the host replaces the
+// object under the same name. An overlay filesystem gives a handle only when
+// it is mounted with nfs_export, and there the copy-up of a lower file is such
+// a replacement: the object has a new identity afterwards.
+//
+// On darwin and every other platform Identity answers not-ok. APFS moves the
+// birth time of a file when its modification time is set to an earlier one
+// (utimes, as tar x, rsync -t and an NFS SETATTR do), so the birth time is
+// not an identity, and no generation is readable by an ordinary user (st_gen
+// is filled in for the superuser only).
 func (fsys *FS) Identity(p string) (ino, gen uint64, ok bool) {
 	return hostIdentity(fsys, p)
 }
 
-// digestIdentity folds what separates objects into one number. hasBirth is
-// whether the host recorded a birth time, g the host's generation and hasGen
-// whether it gave one. It reports false when neither is strong enough, see
-// [FS.Identity].
-func digestIdentity(btime filesystem.Timestamp, g uint32, hasGen bool) (uint64, bool) {
-	var bt time.Time
-	hasBirth := false
-	if t, ok := btime.Get(); ok {
-		bt, hasBirth = t, true
-	}
-	if !hasGen && (!hasBirth || bt.Nanosecond()%1_000_000 == 0) {
+// digestHandle folds a host file handle (its type and its opaque bytes) into
+// the 64 bits of gen. It reports false for an empty handle, which names
+// nothing. The digest is SHA-256, truncated: a filesystem that takes its
+// handle bytes from a remote or user-controlled source cannot choose two
+// handles with one digest.
+func digestHandle(typ int32, b []byte) (uint64, bool) {
+	if len(b) == 0 {
 		return 0, false
 	}
-	var b [13]byte
-	if hasBirth {
-		b[0] |= 1
-		binary.BigEndian.PutUint64(b[1:], uint64(bt.UnixNano()))
-	}
-	if hasGen {
-		b[0] |= 2
-		binary.BigEndian.PutUint32(b[9:], g)
-	}
-	h := fnv.New64a()
-	h.Write(b[:])
-	return h.Sum64(), true
+	var t [4]byte
+	binary.BigEndian.PutUint32(t[:], uint32(typ))
+	h := sha256.New()
+	h.Write(t[:])
+	h.Write(b)
+	var sum [sha256.Size]byte
+	return binary.BigEndian.Uint64(h.Sum(sum[:0])), true
 }
