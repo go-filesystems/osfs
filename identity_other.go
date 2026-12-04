@@ -10,4 +10,6 @@ package osfs
 // through os.Root; darwin's APFS moves a file's birth time when its
 // modification time is set to an earlier one, and gives an ordinary user no
 // generation (see [FS.Identity]); the other Unixes are not audited.
-func hostIdentity(*FS, string) (ino, gen uint64, ok bool) { return 0, 0, false }
+func hostIdentity(*FS, string) (ino, gen uint64, err error) {
+	return 0, 0, unsupported("this platform offers none")
+}

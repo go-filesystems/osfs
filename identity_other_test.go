@@ -5,10 +5,13 @@
 
 package osfs
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // Where no durable identity is offered, Identity says so, for every object
-// alike, and never guesses.
+// alike, as a refusal that holds every time, and never guesses.
 func TestIdentityNotOffered(t *testing.T) {
 	dir := t.TempDir()
 	fsys, err := Open(dir)
@@ -17,8 +20,8 @@ func TestIdentityNotOffered(t *testing.T) {
 	}
 	defer fsys.Close()
 	for _, p := range []string{"/", "/missing"} {
-		if _, _, ok := fsys.Identity(p); ok {
-			t.Errorf("a platform without a durable identity reported one for %q", p)
+		if _, _, err := fsys.Identity(p); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("a platform without a durable identity answered %v for %q, want ErrUnsupported", err, p)
 		}
 	}
 }
