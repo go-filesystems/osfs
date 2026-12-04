@@ -36,15 +36,15 @@ func hostIdentity(fsys *FS, p string) (ino, gen uint64, err error) {
 // object.
 func identityOfFd(fd int) (ino, gen uint64, err error) {
 	var stx unix.Statx_t
-	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_INO|unix.STATX_TYPE, &stx); err != nil {
-		return 0, 0, err
+	if err := statxOf(fd, &stx); err != nil {
+		return 0, 0, handleError(err)
 	}
 	if !identifiable(&stx) {
 		return 0, 0, unsupported("not a regular file or a directory")
 	}
 	magic, err := statfsType(fd)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, handleError(err)
 	}
 	if magic == fuseSuperMagic {
 		return 0, 0, unsupported("a FUSE filesystem chooses its own handles")
@@ -58,6 +58,13 @@ func identityOfFd(fd int) (ino, gen uint64, err error) {
 		return 0, 0, unsupported("the filesystem gave an empty file handle")
 	}
 	return stx.Ino, d, nil
+}
+
+// statxOf reads the inode and the type of the object a descriptor is on. It is
+// a variable so that a test can have the kernel answer ENOSYS, as a seccomp
+// filter does.
+var statxOf = func(fd int, stx *unix.Statx_t) error {
+	return unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_INO|unix.STATX_TYPE, stx)
 }
 
 // fuseSuperMagic is f_type of a FUSE mount: FUSE_SUPER_MAGIC in the kernel's
@@ -92,13 +99,16 @@ var handleOf = func(fd int) (int32, []byte, error) {
 	return h.Type(), h.Bytes(), nil
 }
 
-// handleError sorts a failure of name_to_handle_at(2). The ones that say the
-// filesystem (or the kernel, or a seccomp filter) has no such call for it are
-// [errors.ErrUnsupported]: asked again, they answer the same. Every other one
-// (ENOMEM, EMFILE, EIO, EINTR...) is the host failing this once and is
-// returned as it is.
+// handleError sorts a failure of statx(2), fstatfs(2) or name_to_handle_at(2).
+// The ones that say the filesystem (or the kernel, or a seccomp filter) has no
+// such call for it are [errors.ErrUnsupported]: asked again, they answer the
+// same. EOVERFLOW is among them: the handle does not fit the buffer the
+// library gives (MAX_HANDLE_SZ, the largest the kernel allows), or a value
+// does not fit the answer, and neither changes by asking again. Every other
+// one (ENOMEM, EMFILE, EIO, EINTR, EBADF...) is the host failing this once and
+// is returned as it is.
 func handleError(err error) error {
-	for _, no := range []unix.Errno{unix.EOPNOTSUPP, unix.ENOSYS, unix.EPERM, unix.EINVAL} {
+	for _, no := range []unix.Errno{unix.EOPNOTSUPP, unix.ENOSYS, unix.EPERM, unix.EINVAL, unix.EOVERFLOW} {
 		if errors.Is(err, no) {
 			return unsupported("the filesystem gives no file handle: " + err.Error())
 		}

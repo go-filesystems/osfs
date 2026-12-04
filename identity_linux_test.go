@@ -266,10 +266,25 @@ func TestIdentityRefusesFUSE(t *testing.T) {
 	if _, _, err := identityOfFd(int(g.Fd())); err != nil {
 		t.Errorf("control: %v", err)
 	}
-	// A statfs that fails is the host failing once.
+	// A statfs that fails is the host failing once, unless the call is not
+	// there at all (a seccomp filter, an old kernel): that never changes.
 	statfsType = func(int) (int64, error) { return 0, unix.ENOMEM }
 	if _, _, err := identityOfFd(int(g.Fd())); !errors.Is(err, unix.ENOMEM) || errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("a failed statfs: %v, want it returned as it is", err)
+	}
+	statfsType = func(int) (int64, error) { return 0, unix.ENOSYS }
+	if _, _, err := identityOfFd(int(g.Fd())); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("statfs ENOSYS: %v, want ErrUnsupported", err)
+	}
+	// The same for statx.
+	defer func(old func(int, *unix.Statx_t) error) { statxOf = old }(statxOf)
+	statxOf = func(int, *unix.Statx_t) error { return unix.EPERM }
+	if _, _, err := identityOfFd(int(g.Fd())); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("statx EPERM: %v, want ErrUnsupported", err)
+	}
+	statxOf = func(int, *unix.Statx_t) error { return unix.EMFILE }
+	if _, _, err := identityOfFd(int(g.Fd())); !errors.Is(err, unix.EMFILE) || errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("statx EMFILE: %v, want it returned as it is", err)
 	}
 }
 
@@ -305,6 +320,8 @@ func TestHandleError(t *testing.T) {
 		{unix.ENOSYS, true},
 		{unix.EPERM, true},
 		{unix.EINVAL, true},
+		{unix.EOVERFLOW, true},
+		{unix.EBADF, false},
 		{unix.ENOMEM, false},
 		{unix.EMFILE, false},
 		{unix.ENFILE, false},

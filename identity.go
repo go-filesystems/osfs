@@ -28,7 +28,10 @@ import (
 //
 //   - errors.Is(err, [errors.ErrUnsupported]): the filesystem, or this kind of
 //     object, gives no identity, and gives none every time it is asked (the
-//     same object, any object of that filesystem). The caller may keep an
+//     same object, any object of that filesystem), or the kernel refuses the
+//     system call for good (an older kernel, a seccomp filter: ENOSYS, EPERM,
+//     EINVAL, EOPNOTSUPP, or EOVERFLOW from a handle too large for the
+//     largest buffer). The caller may keep an
 //     identity of its own for it.
 //   - any other error: the host failed this once (no free descriptor, no
 //     memory, an I/O error, a directory above the object that cannot be
